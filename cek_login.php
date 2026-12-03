@@ -1,45 +1,55 @@
 <?php
-    include "koneksi.php";
+session_start();
+require_once __DIR__ . '/koneksi.php';
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-    if (isset($_POST["usr"]) && isset($_POST["psw"]) && isset($_POST["lvl"])) {
-        // ===== PROSES LOGIN =====
-        $level = $_POST["lvl"];
-        $username = $_POST["usr"];
-        $password = $_POST["psw"];
+if ($_SERVER['REQUEST_METHOD'] !== 'POST'
+    || !is_string($_POST['usr'] ?? null)
+    || !is_string($_POST['psw'] ?? null)) {
+    header('Location: index.php');
+    exit;
+}
 
-        $sql = "SELECT * FROM t_user WHERE level='$level' AND username='$username' AND password='$password'";
-        $hasil = mysqli_query($konek, $sql);
+$username = trim($_POST['usr']);
+$password = $_POST['psw'];
+if ($username === '' || strlen($username) > 100 || $password === '' || strlen($password) > 72) {
+    header('Location: index.php?login=gagal');
+    exit;
+}
 
-        if (mysqli_num_rows($hasil) > 0) {
-            echo "<meta http-equiv='refresh' content='0; url=dashboard.php'>";
-        } else {
-            echo "<script>alert('Anda Gagal Log In');</script>";
-            echo "<meta http-equiv='refresh' content='0; url=index.php'>";
-        }
+try {
+    $stmt = mysqli_prepare($konek, 'SELECT id, username, password, level FROM t_user WHERE username = ? AND aktif = 1 AND hapus = 0 LIMIT 1');
+    mysqli_stmt_bind_param($stmt, 's', $username);
+    mysqli_stmt_execute($stmt);
+    $akun = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+    mysqli_stmt_close($stmt);
 
-    } elseif (isset($_POST["nim"]) && isset($_POST["nama"])) {
-        // ===== PROSES REGISTRASI =====
-        $nama     = $_POST["nama"];
-        $nim      = $_POST["nim"];
-        $gender   = $_POST["gender"];
-        $alamat   = $_POST["alamat"];
-        $hoby     = isset($_POST["hoby"]) ? implode(", ", $_POST["hoby"]) : "";
-        $username = $_POST["username"];
-        $password = $_POST["password"];
+    $passwordBenar = $akun && password_verify($password, (string) $akun['password']);
 
-        $sql = "INSERT INTO t_register (nama, nim, gender, alamat, hoby, username, password, aktif, hapus)
-                VALUES ('$nama', '$nim', '$gender', '$alamat', '$hoby', '$username', '$password', 1, 0)";
-
-        $hasil = mysqli_query($konek, $sql);
-
-        if ($hasil) {
-            echo "<script>alert('Registrasi Berhasil!');</script>";
-            echo "<meta http-equiv='refresh' content='0; url=dashboard.php'>";
-        } else {
-            echo "<script>alert('Registrasi Gagal!');</script>";
-            echo "<meta http-equiv='refresh' content='0; url=index.php'>";
-        }
+    $level = strtolower(trim((string) ($akun['level'] ?? '')));
+    $aliasPeran = ['user 1' => 'user', 'user 2' => 'pembeli', 'user 3' => 'penjual'];
+    $role = $aliasPeran[$level] ?? $level;
+    if (!$akun || !$passwordBenar || !in_array($role, ['admin', 'user', 'pembeli', 'penjual'], true)) {
+        header('Location: index.php?login=gagal');
+        exit;
     }
 
-    mysqli_close($konek);
-?>
+    if (password_needs_rehash((string) $akun['password'], PASSWORD_DEFAULT)) {
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $stmt = mysqli_prepare($konek, 'UPDATE t_user SET password = ? WHERE id = ?');
+        mysqli_stmt_bind_param($stmt, 'si', $hash, $akun['id']);
+        mysqli_stmt_execute($stmt);
+        mysqli_stmt_close($stmt);
+    }
+
+    session_regenerate_id(true);
+    $_SESSION['username'] = $akun['username'];
+    $_SESSION['level'] = $akun['level'];
+    $_SESSION['role'] = $role;
+    header('Location: dashboard.php');
+    exit;
+} catch (Throwable $error) {
+    error_log('Gagal memproses login: ' . $error->getMessage());
+    http_response_code(500);
+    exit('Login belum dapat diproses. Silakan hubungi admin.');
+}
